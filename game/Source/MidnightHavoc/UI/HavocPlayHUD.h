@@ -34,6 +34,7 @@ private:
     UPROPERTY() TObjectPtr<UTextBlock> StatusText;
     UPROPERTY() TObjectPtr<UTextBlock> LinkText;
     UPROPERTY() TObjectPtr<UTextBlock> Crosshair;
+    UPROPERTY() TObjectPtr<UTextBlock> HitMarker;     // "x" for 0.25 s after one of the Marine's rounds hurts an enemy (red on a kill)
     UPROPERTY() TObjectPtr<UTextBlock> TrackerText;   // objective tracker: ordered steps with [x] / [>] / [ ]
     UPROPERTY() TObjectPtr<UTextBlock> SectorText;    // current sector name under the minimap
     UPROPERTY() TObjectPtr<UTextBlock> VehicleText;   // Raven / Falcon instruments

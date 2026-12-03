@@ -47,6 +47,12 @@ void UHavocPlayHUD::NativeOnInitialized()
     Crosshair = MakeText(WidgetTree, TEXT("+"), 28, FLinearColor(1.f, 1.f, 1.f, 0.8f));
     Crosshair->SetJustification(ETextJustify::Center);
     Place(Canvas, Crosshair, FAnchors(0.5f, 0.5f), FVector2D(0.5f, 0.5f), FVector2D::ZeroVector, FVector2D(40.f, 40.f));
+    Crosshair->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+
+    HitMarker = MakeText(WidgetTree, TEXT("x"), 30, FLinearColor::White);
+    HitMarker->SetJustification(ETextJustify::Center);
+    HitMarker->SetVisibility(ESlateVisibility::Collapsed);
+    Place(Canvas, HitMarker, FAnchors(0.5f, 0.5f), FVector2D(0.5f, 0.5f), FVector2D::ZeroVector, FVector2D(40.f, 40.f));
 
     HintText = MakeText(WidgetTree, TEXT(""), 20, FLinearColor::White);
     HintText->SetJustification(ETextJustify::Center);
@@ -188,5 +194,23 @@ void UHavocPlayHUD::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
         }
     }
     VehicleText->SetText(FText::FromString(Vehicle));
-    Crosshair->SetVisibility(Marine && PC && PC->GetPawn() == Marine ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    const bool bOnFoot = Marine && PC && PC->GetPawn() == Marine;
+    Crosshair->SetVisibility(bOnFoot ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (bOnFoot)
+    {
+        // The crosshair grows with the shot cone (moving, jumping, long bursts) and shrinks when aiming or crouched.
+        const float Scale = FMath::Clamp(0.8f + Marine->GetCurrentSpreadDegrees() * 0.45f, 0.8f, 2.4f);
+        Crosshair->SetRenderScale(FVector2D(Scale, Scale));
+    }
+    const float SinceHit = Marine ? Marine->GetSecondsSinceHit() : 1000.f;
+    if (bOnFoot && SinceHit < 0.25f)
+    {
+        HitMarker->SetColorAndOpacity(FSlateColor(Marine->WasLastHitKill() ? FLinearColor(0.95f, 0.2f, 0.2f) : FLinearColor::White));
+        HitMarker->SetRenderOpacity(1.f - SinceHit / 0.25f);
+        HitMarker->SetVisibility(ESlateVisibility::HitTestInvisible);
+    }
+    else
+    {
+        HitMarker->SetVisibility(ESlateVisibility::Collapsed);
+    }
 }

@@ -48,6 +48,37 @@ namespace
         // Mouse up gives +Y; AddControllerPitchInput treats + as look down, so negate Y.
         C->MapKey(Action, EKeys::Mouse2D).Modifiers.Add(Negate(C, false, true, false));
     }
+
+    UInputModifierDeadZone* StickDeadZone(UObject* Outer)
+    {
+        UInputModifierDeadZone* M = NewObject<UInputModifierDeadZone>(Outer);
+        M->Type = EDeadZoneType::Radial;
+        M->LowerThreshold = 0.18f;
+        M->UpperThreshold = 1.f;
+        return M;
+    }
+
+    /** Left stick moves (X = right, Y = forward, same as WASD). */
+    void MapStickMove(UInputMappingContext* C, const UInputAction* Action)
+    {
+        C->MapKey(Action, EKeys::Gamepad_Left2D).Modifiers.Add(StickDeadZone(C));
+    }
+
+    /**
+     * Right stick looks. A stick gives a position (-1..1), not a per-frame delta like the mouse, so it is scaled by frame time
+     * into degrees per second: about 175 deg/s yaw and 110 deg/s pitch at full tilt with the engine's default look scale.
+     * The Look sensitivity setting multiplies this too.
+     */
+    void MapStickLook(UInputMappingContext* C, const UInputAction* Action)
+    {
+        FEnhancedActionKeyMapping& M = C->MapKey(Action, EKeys::Gamepad_Right2D);
+        M.Modifiers.Add(StickDeadZone(C));
+        M.Modifiers.Add(Negate(C, false, true, false));
+        M.Modifiers.Add(NewObject<UInputModifierScaleByDeltaTime>(C));
+        UInputModifierScalar* Scale = NewObject<UInputModifierScalar>(C);
+        Scale->Scalar = FVector(70.0, 45.0, 1.0);
+        M.Modifiers.Add(Scale);
+    }
 }
 
 UInputAction* UHavocPlayInput::MakeAction(const TCHAR* Name, int32 ValueType)
@@ -153,6 +184,16 @@ void UHavocPlayInput::BuildContexts()
     FootContext->MapKey(AimAction, EKeys::RightMouseButton);
     FootContext->MapKey(FireAction, EKeys::LeftMouseButton);
     FootContext->MapKey(ReloadAction, EKeys::R);
+    // Gamepad (on foot): left stick move, right stick look, LT aim, RT fire, A jump, L3 sprint (hold), B crouch, Y reload.
+    // Gamepad X stays on Meta (dismiss hint). Help: https://dev.epicgames.com/documentation/en-us/unreal-engine/enhanced-input-in-unreal-engine
+    MapStickMove(FootContext, MoveAction);
+    MapStickLook(FootContext, LookAction);
+    FootContext->MapKey(JumpAction, EKeys::Gamepad_FaceButton_Bottom);
+    FootContext->MapKey(SprintAction, EKeys::Gamepad_LeftThumbstick);
+    FootContext->MapKey(CrouchAction, EKeys::Gamepad_FaceButton_Right);
+    FootContext->MapKey(AimAction, EKeys::Gamepad_LeftTrigger);
+    FootContext->MapKey(FireAction, EKeys::Gamepad_RightTrigger);
+    FootContext->MapKey(ReloadAction, EKeys::Gamepad_FaceButton_Top);
 
     DroneContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Drone"));
     MapWasd(DroneContext, MoveAction, EKeys::W, EKeys::S, EKeys::A, EKeys::D);
@@ -213,39 +254,68 @@ FString UHavocPlayInput::KeyName(const FKey& Key)
     if (Key == EKeys::LeftShift) { return TEXT("Left Shift"); }
     if (Key == EKeys::SpaceBar) { return TEXT("Space"); }
     if (Key == EKeys::Escape) { return TEXT("Esc"); }
+    if (Key == EKeys::Gamepad_Left2D) { return TEXT("Left stick"); }
+    if (Key == EKeys::Gamepad_Right2D) { return TEXT("Right stick"); }
+    if (Key == EKeys::Gamepad_LeftTrigger) { return TEXT("LT"); }
+    if (Key == EKeys::Gamepad_RightTrigger) { return TEXT("RT"); }
+    if (Key == EKeys::Gamepad_FaceButton_Bottom) { return TEXT("Gamepad A"); }
+    if (Key == EKeys::Gamepad_FaceButton_Right) { return TEXT("Gamepad B"); }
+    if (Key == EKeys::Gamepad_FaceButton_Top) { return TEXT("Gamepad Y"); }
+    if (Key == EKeys::Gamepad_LeftThumbstick) { return TEXT("L3 (press left stick)"); }
     return Key.GetDisplayName().ToString();
 }
 
 namespace
 {
     /** The keys mapped to an action, in mapping order, joined with " / ". Empty if nothing is mapped. */
-    TArray<FString> MappedKeys(const UInputMappingContext* Context, const UInputAction* Action)
+    /** Keys mapped to an action, in mapping order. Gamepad keys only, keyboard/mouse keys only, or (by default) all. */
+    enum class EKeyFilter : uint8 { All, KeyboardMouse, Gamepad };
+
+    TArray<FString> MappedKeys(const UInputMappingContext* Context, const UInputAction* Action, EKeyFilter Filter = EKeyFilter::All)
     {
         TArray<FString> Out;
         if (Context && Action)
         {
             for (const FEnhancedActionKeyMapping& Mapping : Context->GetMappings())
             {
-                if (Mapping.Action == Action)
+                if (Mapping.Action != Action)
                 {
-                    Out.AddUnique(UHavocPlayInput::KeyName(Mapping.Key));
+                    continue;
                 }
+                const bool bPad = Mapping.Key.IsGamepadKey();
+                if ((Filter == EKeyFilter::Gamepad && !bPad) || (Filter == EKeyFilter::KeyboardMouse && bPad))
+                {
+                    continue;
+                }
+                Out.AddUnique(UHavocPlayInput::KeyName(Mapping.Key));
             }
         }
         return Out;
     }
 
+    /** " (pad: LT)" when the action also has gamepad keys. */
+    FString PadSuffix(const UInputMappingContext* Context, const UInputAction* Action)
+    {
+        const TArray<FString> Pad = MappedKeys(Context, Action, EKeyFilter::Gamepad);
+        return Pad.Num() ? FString::Printf(TEXT("   (pad: %s)"), *FString::Join(Pad, TEXT(" / "))) : FString();
+    }
+
     FString Joined(const UInputMappingContext* Context, const UInputAction* Action)
     {
-        const TArray<FString> Keys = MappedKeys(Context, Action);
-        return Keys.Num() ? FString::Join(Keys, TEXT(" / ")) : FString(TEXT("(unbound)"));
+        const TArray<FString> Keys = MappedKeys(Context, Action, EKeyFilter::KeyboardMouse);
+        const FString Pad = PadSuffix(Context, Action);
+        if (!Keys.Num())
+        {
+            return Pad.IsEmpty() ? FString(TEXT("(unbound)")) : Pad.TrimStart();
+        }
+        return FString::Join(Keys, TEXT(" / ")) + Pad;
     }
 
     /** A 2D movement action mapped by MapWasd (right, left, forward, back) shown as forward / left / back / right. */
     FString FourWay(const UInputMappingContext* Context, const UInputAction* Action)
     {
-        const TArray<FString> K = MappedKeys(Context, Action);
-        return K.Num() == 4 ? FString::Printf(TEXT("%s / %s / %s / %s"), *K[2], *K[1], *K[3], *K[0]) : Joined(Context, Action);
+        const TArray<FString> K = MappedKeys(Context, Action, EKeyFilter::KeyboardMouse);
+        return K.Num() == 4 ? FString::Printf(TEXT("%s / %s / %s / %s"), *K[2], *K[1], *K[3], *K[0]) + PadSuffix(Context, Action) : Joined(Context, Action);
     }
 }
 
