@@ -28,12 +28,24 @@ AHavocPlayerCharacter::AHavocPlayerCharacter()
     GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
     GetCharacterMovement()->NavAgentProps.bCanCrouch = true;
     GetCharacterMovement()->MaxWalkSpeedCrouched = 220.f;
+    // Snappier starts and stops (less "ice skating"), and the Kharg slopes count as walkable.
+    GetCharacterMovement()->MaxAcceleration = 2400.f;
+    GetCharacterMovement()->BrakingDecelerationWalking = 2400.f;
+    GetCharacterMovement()->GroundFriction = 8.f;
+    GetCharacterMovement()->SetWalkableFloorAngle(50.f);
 
     CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
     CameraBoom->SetupAttachment(RootComponent);
     CameraBoom->TargetArmLength = TargetArmLength;
-    CameraBoom->SocketOffset = FVector(0.f, 55.f, 60.f);
+    CameraBoom->SocketOffset = BaseSocketOffset;
     CameraBoom->bUsePawnControlRotation = true;
+    // Position lag only (smooth follow); no rotation lag, so aiming stays direct.
+    CameraBoom->bEnableCameraLag = true;
+    CameraBoom->CameraLagSpeed = 18.f;
+    CameraBoom->bEnableCameraRotationLag = false;
+    // Pull the camera in when a wall, tank or jetty is behind the Marine.
+    CameraBoom->bDoCollisionTest = true;
+    CameraBoom->ProbeSize = 14.f;
 
     FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
     FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
@@ -162,6 +174,7 @@ void AHavocPlayerCharacter::Tick(float DeltaSeconds)
         {
             FireOnce();
         }
+        TickRecoil(DeltaSeconds);
     }
 }
 
@@ -189,8 +202,158 @@ void AHavocPlayerCharacter::FireOnce()
         return;
     }
     LastLocalShot = World->GetTimeSeconds();
-    const FRotator Aim = Controller->GetControlRotation();
+    // Aim from the muzzle height at the point under the crosshair, so rounds land where the crosshair is.
+    const FRotator Aim = ComputeAimAtCrosshair();
     ServerFire(NextSequence++, Aim.Yaw, Aim.Pitch);
+    AddShotKick();
+}
+
+FVector AHavocPlayerCharacter::GetShotOrigin() const
+{
+    return GetActorLocation() + FVector(0.f, 0.f, BaseEyeHeight);
+}
+
+FRotator AHavocPlayerCharacter::ComputeAimAtCrosshair() const
+{
+    const FRotator ControlRot = Controller ? Controller->GetControlRotation() : GetActorRotation();
+    const UWorld* World = GetWorld();
+    if (!World || !FollowCamera)
+    {
+        return ControlRot;
+    }
+    const FVector Dir = ControlRot.Vector();
+    const FVector CamLoc = FollowCamera->GetComponentLocation();
+    // Start the camera ray level with the Marine so nothing between the camera and the Marine is picked.
+    const float Ahead = FMath::Max(0.f, static_cast<float>(FVector::DotProduct(GetActorLocation() - CamLoc, Dir)));
+    const FVector Start = CamLoc + Dir * Ahead;
+    const FVector End = Start + Dir * Weapon->Range;
+
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(HavocCrosshair), /*bTraceComplex*/ false, this);
+    FHitResult Hit;
+    const FVector Target = World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params) ? FVector(Hit.ImpactPoint) : End;
+
+    const FVector ToTarget = Target - GetShotOrigin();
+    // Very close targets (or a wall hugging the camera) would bend the shot sideways: keep the plain camera aim then.
+    if (ToTarget.SizeSquared() < FMath::Square(100.f) || FVector::DotProduct(ToTarget.GetSafeNormal(), Dir) < 0.5f)
+    {
+        return ControlRot;
+    }
+    return ToTarget.Rotation();
+}
+
+float AHavocPlayerCharacter::StanceSpreadDegrees(bool bInAiming, bool bInCrouched, bool bInAir, float SpeedFraction, int32 BurstShots)
+{
+    // Abstract game-balance values (degrees of cone), not real weapon figures.
+    float Spread = bInAiming ? 0.f : 1.0f;
+    Spread += FMath::Clamp(SpeedFraction, 0.f, 1.f) * (bInAiming ? 0.6f : 1.5f);
+    Spread += FMath::Min(BurstShots * 0.1f, bInAiming ? 0.6f : 1.2f);
+    if (bInAir)
+    {
+        Spread += 2.5f;
+    }
+    if (bInCrouched)
+    {
+        Spread *= 0.7f;
+    }
+    return FMath::Max(0.f, Spread);
+}
+
+float AHavocPlayerCharacter::GetCurrentSpreadDegrees() const
+{
+    const UCharacterMovementComponent* Move = GetCharacterMovement();
+    const float SpeedFraction = SprintSpeed > 0.f ? static_cast<float>(GetVelocity().Size2D()) / SprintSpeed : 0.f;
+    return StanceSpreadDegrees(bAiming, bIsCrouched, Move && Move->IsFalling(), SpeedFraction, LocalBurstShots);
+}
+
+float AHavocPlayerCharacter::GetSecondsSinceHit() const
+{
+    const UWorld* World = GetWorld();
+    return World ? static_cast<float>(World->GetTimeSeconds() - LastHitTime) : 1000.f;
+}
+
+void AHavocPlayerCharacter::ClientConfirmHit_Implementation(bool bKilled)
+{
+    if (const UWorld* World = GetWorld())
+    {
+        LastHitTime = World->GetTimeSeconds();
+        bLastHitKill = bKilled;
+    }
+}
+
+void AHavocPlayerCharacter::AddShotKick()
+{
+    const float Scale = bAiming ? 0.5f : 1.f;
+    PendingKick.Pitch += RecoilPitch * Scale;
+    PendingKick.Yaw += FMath::FRandRange(-1.f, 1.f) * RecoilYawJitter * Scale;
+    RecoverBudget = 0.f; // firing again cancels the drift back down
+    ++LocalBurstShots;
+
+    bool bReduce = false;
+    if (const UGameInstance* GI = GetGameInstance())
+    {
+        if (const UHavocPlaySettings* Settings = GI->GetSubsystem<UHavocPlaySettings>())
+        {
+            bReduce = Settings->bReduceFlashes;
+        }
+    }
+    ShakeAlpha = bReduce ? 0.f : 1.f;
+}
+
+void AHavocPlayerCharacter::TickRecoil(float DeltaSeconds)
+{
+    const UWorld* World = GetWorld();
+    AController* C = Controller;
+    if (!World || !C)
+    {
+        return;
+    }
+    const double SinceShot = World->GetTimeSeconds() - LastLocalShot;
+
+    // 1) Apply the kick over a few frames (feels like a push, not a teleport).
+    FRotator Step = FRotator::ZeroRotator;
+    if (!PendingKick.IsNearlyZero(0.001f))
+    {
+        const float Portion = FMath::Min(1.f, DeltaSeconds * 25.f);
+        Step = PendingKick * Portion;
+        PendingKick -= Step;
+        KickTotalPitch += static_cast<float>(Step.Pitch);
+    }
+
+    // 2) After firing stops, drift most of the climb back down (the player's own aim corrections are kept).
+    if (!bFireHeld && SinceShot > 0.15 && KickTotalPitch > 0.f)
+    {
+        RecoverBudget = KickTotalPitch * RecoilRecovery;
+        KickTotalPitch = 0.f;
+    }
+    if (RecoverBudget > 0.f)
+    {
+        const float Down = FMath::Min(RecoverBudget, DeltaSeconds * 10.f);
+        RecoverBudget -= Down;
+        Step.Pitch -= Down;
+    }
+
+    if (!Step.IsNearlyZero(0.0001f))
+    {
+        FRotator Rot = C->GetControlRotation();
+        Rot.Pitch = FMath::ClampAngle(Rot.Pitch + Step.Pitch, -80.0, 80.0);
+        Rot.Yaw += Step.Yaw;
+        C->SetControlRotation(Rot);
+    }
+
+    // 3) Sustained-fire bloom resets after a short pause.
+    if (SinceShot > Weapon->FireInterval * 2.5f)
+    {
+        LocalBurstShots = 0;
+    }
+
+    // 4) Camera: shoulder closer while aiming, plus a small shake on each shot (off with Reduce flashes).
+    const FVector Goal = bAiming ? FVector(0.f, 42.f, 52.f) : BaseSocketOffset;
+    SmoothedSocket = FMath::VInterpTo(SmoothedSocket, Goal, DeltaSeconds, 12.f);
+    ShakeAlpha = FMath::Max(0.f, ShakeAlpha - DeltaSeconds * 12.f);
+    const FVector Shake = ShakeAlpha > 0.f
+        ? FVector(0.f, FMath::FRandRange(-1.f, 1.f), FMath::FRandRange(-1.f, 1.f)) * 1.5f * ShakeAlpha
+        : FVector::ZeroVector;
+    CameraBoom->SocketOffset = SmoothedSocket + Shake;
 }
 
 void AHavocPlayerCharacter::ServerFire_Implementation(int64 InputSequence, float AimYaw, float AimPitch)
@@ -199,9 +362,17 @@ void AHavocPlayerCharacter::ServerFire_Implementation(int64 InputSequence, float
     {
         return;
     }
-    const FVector Origin = GetActorLocation() + FVector(0.f, 0.f, BaseEyeHeight);
-    // Aiming tightens the cone; the hip is looser.
-    Weapon->TryFireFromAim(Origin, AimYaw, AimPitch, InputSequence, bAiming ? 0.f : 1.2f);
+    // Sustained-fire bloom: shots in quick succession widen the cone a little.
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    ServerBurstShots = (Now - ServerLastShotTime) < Weapon->FireInterval * 2.5f ? ServerBurstShots + 1 : 0;
+    // Aiming tightens the cone; the hip, moving, jumping and long bursts loosen it; crouching steadies it.
+    const UCharacterMovementComponent* Move = GetCharacterMovement();
+    const float SpeedFraction = SprintSpeed > 0.f ? static_cast<float>(GetVelocity().Size2D()) / SprintSpeed : 0.f;
+    const float Extra = StanceSpreadDegrees(bAiming, bIsCrouched, Move && Move->IsFalling(), SpeedFraction, ServerBurstShots);
+    if (Weapon->TryFireFromAim(GetShotOrigin(), AimYaw, AimPitch, InputSequence, Extra))
+    {
+        ServerLastShotTime = Now;
+    }
 }
 
 void AHavocPlayerCharacter::DoReload()
@@ -217,8 +388,15 @@ void AHavocPlayerCharacter::ServerReload_Implementation()
     Weapon->StartReload();
 }
 
-void AHavocPlayerCharacter::StartAim() { bAiming = true; UpdateSpeed(); }
-void AHavocPlayerCharacter::StopAim() { bAiming = false; UpdateSpeed(); }
+void AHavocPlayerCharacter::StartAim() { bAiming = true; UpdateSpeed(); ServerSetAim(true); }
+void AHavocPlayerCharacter::StopAim() { bAiming = false; UpdateSpeed(); ServerSetAim(false); }
+
+void AHavocPlayerCharacter::ServerSetAim_Implementation(bool bInAim)
+{
+    // The server needs the same aim state for the walk speed (no movement corrections) and the shot cone.
+    bAiming = bInAim;
+    UpdateSpeed();
+}
 
 void AHavocPlayerCharacter::StartSprint()
 {
@@ -271,6 +449,10 @@ void AHavocPlayerCharacter::ReleaseInputState()
     bFireHeld = false;
     bAiming = false;
     bSprinting = false;
+    PendingKick = FRotator::ZeroRotator;
+    KickTotalPitch = 0.f;
+    RecoverBudget = 0.f;
+    LocalBurstShots = 0;
     UpdateSpeed();
 }
 

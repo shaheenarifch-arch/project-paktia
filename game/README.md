@@ -136,6 +136,31 @@ shows the outcome, terminal integrity, tankers through/lost and supply flow.
 | H | Dismiss a first-time hint |
 | Esc or P | Pause menu |
 
+**Gamepad (on foot):** left stick move, right stick look, LT aim, RT fire (hold for automatic), A jump, L3 sprint (hold),
+B crouch (toggle), Y reload, X dismiss a hint, Start pause. Vehicles, the Raven and the Falcon are keyboard and mouse for now.
+**How to play** in the menu shows the gamepad buttons next to each key, as "(pad: ...)".
+
+### Controls and combat feel
+
+What changed in #115 step 1, and how to check it in a playtest (the smoke test only checks that the game runs):
+
+| Area | What it does | Quick check |
+| --- | --- | --- |
+| Aim | Rounds go to the point under the crosshair, not along the camera line from the Marine's head (third-person parallax fix). | Aim at a barrel edge 10 m away; hits land on the crosshair. |
+| Camera | Smooth follow (position lag, no rotation lag), pulls in when a wall, tank or jetty is behind you, moves closer to the shoulder while aiming. | Back into a wall: the camera never clips through it. |
+| Movement | Faster acceleration and braking (less sliding), slopes up to 50° are walkable. | Stop running: the Marine stops within about a step. |
+| Recoil | Each shot kicks the view up a little (half while aiming) with a small random side kick; after you let go, most of the climb drifts back down. | Fire a full magazine at a wall; the view climbs, then settles. |
+| Shot cone | Hip fire, moving, jumping and long bursts widen the cone; aiming and crouching tighten it. The crosshair grows and shrinks with it. | Sprint and watch the crosshair grow. |
+| Hit marker | A white "x" flashes at the crosshair when your round hurts an enemy, red on a kill. | Shoot an enemy. |
+| Fire shake | A small camera shake on each shot. **Settings > Reduce flashes** turns it off. | Toggle the setting and fire. |
+
+Tuning is on `AHavocPlayerCharacter` (`RecoilPitch`, `RecoilYawJitter`, `RecoilRecovery`, walk/sprint/aim speeds) and in
+`AHavocPlayerCharacter::StanceSpreadDegrees` (shot cone). Gamepad look speed is the `MapStickLook` scalar in `Input/HavocPlayInput.cpp`;
+the **Look sensitivity** setting multiplies both mouse and stick.
+Help: [Enhanced Input](https://dev.epicgames.com/documentation/en-us/unreal-engine/enhanced-input-in-unreal-engine),
+[Spring Arm (camera boom)](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-spring-arm-components-in-unreal-engine),
+[Character Movement](https://dev.epicgames.com/documentation/en-us/unreal-engine/character-movement-component-in-unreal-engine).
+
 **The mission, step by step** (the rules and states come from `data/missions/episode-04-open-strait.json`):
 
 1. **Beach recon.** The Raven launches automatically. Fly it over both beaches to mark the defences (north is closer to the terminal but

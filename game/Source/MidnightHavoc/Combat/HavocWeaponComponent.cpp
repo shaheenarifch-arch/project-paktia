@@ -137,8 +137,15 @@ void UHavocWeaponComponent::ApplyValidatedFireIntent(const MidnightHavoc::FFireI
             // Decided by class, not controller, so the Marine stays a valid target while the Raven is flown.
             if (AHavocEnemyCharacter::TeamOf(Owner) != AHavocEnemyCharacter::TeamOf(Character))
             {
+                const bool bWasDead = Character->IsDead();
                 Character->ApplyAuthoritativeDamage(DamagePerHit);
                 bDamaged = true;
+                // HUD hit marker for the Marine's own rounds (#115).
+                AHavocPlayerCharacter* Shooter = Cast<AHavocPlayerCharacter>(Owner);
+                if (Shooter && !bWasDead)
+                {
+                    Shooter->ClientConfirmHit(Character->IsDead());
+                }
                 if (AHavocAIController* AI = Cast<AHavocAIController>(Character->GetController()))
                 {
                     AI->NotifyShotBy(Owner);
